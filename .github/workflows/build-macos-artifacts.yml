@@ -1,6 +1,9 @@
 name: Build macOS Host Artifacts
 
 on:
+  push:
+    branches:
+      - j420-linux-host
   workflow_dispatch:
     inputs:
       board:
@@ -21,8 +24,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     env:
-      BOARD: ${{ inputs.board }}
-      RELEASE_PROFILE: ${{ inputs.release_profile }}
+      BOARD: ${{ inputs.board || 'j420' }}
+      RELEASE_PROFILE: ${{ inputs.release_profile || 'macos27.3.1' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

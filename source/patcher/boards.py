@@ -160,10 +160,13 @@ def detect_board_by_product(product: str) -> BoardSpec:
 def detect_connected_board() -> tuple[BoardSpec, str] | None:
     """Passively auto-detect a connected supported iPad without disrupting DFU/RP2350 state.
 
-    1. Reads passive IORegistry USB serial strings (`CPID:XXXX ... BDID:XX`) for DFU/Recovery devices
-       (never opens the USB device or sends control transfers, safe alongside usbliter8/RP2350).
+    1. Reads passive USB serial strings (`CPID:XXXX ... BDID:XX`) via IORegistry (macOS) or
+       `/sys/bus/usb/devices/*/serial` (Linux) without opening the device or sending transfers.
     2. Falls back to `ideviceinfo -k HardwareModel` / `ProductType` for booted iPadOS devices.
     """
+    serial_pat = re.compile(
+        r"CPID:([0-9A-Fa-f]+)\s+CPRV:[0-9A-Fa-f]+\s+CPFM:[0-9A-Fa-f]+\s+SCEP:[0-9A-Fa-f]+\s+BDID:([0-9A-Fa-f]+)"
+    )
     try:
         out = subprocess.check_output(
             ["/usr/sbin/ioreg", "-p", "IOUSB", "-l", "-w", "0"],
@@ -171,7 +174,7 @@ def detect_connected_board() -> tuple[BoardSpec, str] | None:
             stderr=subprocess.DEVNULL,
             timeout=5,
         )
-        for m in re.finditer(r"CPID:([0-9A-Fa-f]+)\s+CPRV:[0-9A-Fa-f]+\s+CPFM:[0-9A-Fa-f]+\s+SCEP:[0-9A-Fa-f]+\s+BDID:([0-9A-Fa-f]+)", out):
+        for m in serial_pat.finditer(out):
             try:
                 spec = detect_board_by_ids(m.group(1), m.group(2))
                 return spec, f"USB DFU/Recovery (CPID:0x{int(m.group(1), 16):04X} BDID:0x{int(m.group(2), 16):02X})"
@@ -179,6 +182,25 @@ def detect_connected_board() -> tuple[BoardSpec, str] | None:
                 continue
     except Exception:
         pass
+
+    usb_sysfs = Path("/sys/bus/usb/devices")
+    if usb_sysfs.is_dir():
+        for dev in sorted(usb_sysfs.iterdir()):
+            try:
+                vid = (dev / "idVendor").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                if vid != "05ac":
+                    continue
+                ser = (dev / "serial").read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                continue
+            m = serial_pat.search(ser)
+            if not m:
+                continue
+            try:
+                spec = detect_board_by_ids(m.group(1), m.group(2))
+                return spec, f"USB DFU/Recovery (CPID:0x{int(m.group(1), 16):04X} BDID:0x{int(m.group(2), 16):02X})"
+            except KeyError:
+                continue
 
     for tool, args in (
         ("ideviceinfo", ["-k", "HardwareModel"]),

@@ -1,0 +1,65 @@
+name: Build macOS Host Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: "Target iPad board (e.g. j420 for 12.9-inch A12Z, j417 for 11-inch A12Z)"
+        required: true
+        default: "j420"
+      release_profile:
+        description: "Release profile from source/profiles/releases.json"
+        required: true
+        default: "macos27.3.1"
+      build_ramdisk:
+        description: "Also download IPSW firmware and build unpersonalized RestoreRamDisk"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      BOARD: ${{ inputs.board }}
+      RELEASE_PROFILE: ${{ inputs.release_profile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install macOS build dependencies
+        run: |
+          brew install ipsw lzfse cmake ninja xz
+          python3 -m venv source/.venv
+          source/.venv/bin/pip install --upgrade pip
+          if [ -f source/requirements.txt ]; then
+            source/.venv/bin/pip install -r source/requirements.txt
+          else
+            source/.venv/bin/pip install pyusb capstone pyserial requests
+          fi
+
+      - name: Build arm64e/arm64 shims and companion apps
+        run: |
+          make -C source/shims all
+          [ -d source/keyboard ] && make -C source/keyboard all
+          [ -d source/rotation_control ] && make -C source/rotation_control all
+          [ -d source/flashlight_control ] && make -C source/flashlight_control all
+
+      - name: Build unpersonalized RestoreRamDisk (optional)
+        if: ${{ inputs.build_ramdisk }}
+        run: |
+          BOARD="$BOARD" RELEASE_PROFILE="$RELEASE_PROFILE" source/scripts/fetch-firmware.sh
+          BOARD="$BOARD" RELEASE_PROFILE="$RELEASE_PROFILE" source/scripts/build-ramdisk.sh
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts-${{ inputs.board }}-${{ inputs.release_profile }}
+          path: |
+            source/out/shims
+            source/out/keyboard
+            source/out/rotation_control
+            source/out/flashlight_control
+            source/out/boot
+          if-no-files-found: warn
+          retention-days: 14

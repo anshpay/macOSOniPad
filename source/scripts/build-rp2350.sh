@@ -313,11 +313,14 @@ if [ -z "$TOOLCHAIN" ]; then
 fi
 
 if [ -z "$TOOLCHAIN" ]; then
+    HOST_OS="$(uname -s)"
     HOST_ARCH="$(uname -m)"
-    case "$HOST_ARCH" in
-        arm64)  ARM_ARCH="darwin-arm64" ;;
-        x86_64) ARM_ARCH="darwin-x86_64" ;;
-        *) echo "Error: Unsupported host architecture: $HOST_ARCH" >&2; exit 1 ;;
+    case "${HOST_OS}:${HOST_ARCH}" in
+        Darwin:arm64)          ARM_ARCH="darwin-arm64" ;;
+        Darwin:x86_64)         ARM_ARCH="darwin-x86_64" ;;
+        Linux:x86_64)          ARM_ARCH="x86_64" ;;
+        Linux:aarch64|Linux:arm64) ARM_ARCH="aarch64" ;;
+        *) echo "Error: Unsupported host platform: ${HOST_OS}/${HOST_ARCH}" >&2; exit 1 ;;
     esac
     TARBALL="arm-gnu-toolchain-${ARM_GCC_VER}-${ARM_ARCH}-arm-none-eabi.tar.xz"
     URL="https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GCC_VER}/binrel/${TARBALL}"

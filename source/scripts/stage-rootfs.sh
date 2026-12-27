@@ -1278,14 +1278,29 @@ PLIST
 maybe_chown root:wheel "$TARGET/Library/Preferences/com.apple.coreanimation.plist"
 chmod 644 "$TARGET/Library/Preferences/com.apple.coreanimation.plist"
 
-# More sharp sizes in System Settings > Displays. On the 11" panel macOS only offers 1194x834 in HiDPI.
+# More sharp sizes in System Settings > Displays.
 case "${BOARD:-j417}" in
 j417 | j418 | j317 | j317x | j318 | j318x)
+    # 11" panel (2388x1668): macOS only offers 1194x834 in HiDPI by default.
     DISP_OVR="$TARGET/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
     mkdir -p "$DISP_OVR"
     "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
 import plistlib, struct, sys
 sizes = [(1280, 894), (1344, 938), (1389, 970), (1492, 1042), (1600, 1118), (1792, 1252)]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({
+        "DisplayVendorID": 0x610, "DisplayProductID": 0x756E6B6E, "DisplayProductName": "iPad",
+        "scale-resolutions": [struct.pack(">III", w * 2, h * 2, 1) for w, h in sizes],
+    }, f)
+PY
+    ;;
+j420 | j421 | j320 | j320x | j321 | j321x)
+    # 12.9" panel (2732x2048, 4:3): macOS only offers 1366x1024 in HiDPI by default.
+    DISP_OVR="$TARGET/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
+    mkdir -p "$DISP_OVR"
+    "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
+import plistlib, struct, sys
+sizes = [(1152, 864), (1280, 960), (1366, 1024), (1440, 1080), (1600, 1200), (1792, 1344), (1920, 1440)]
 with open(sys.argv[1], "wb") as f:
     plistlib.dump({
         "DisplayVendorID": 0x610, "DisplayProductID": 0x756E6B6E, "DisplayProductName": "iPad",

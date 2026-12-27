@@ -234,29 +234,52 @@ run_sudo() {
 }
 
 detect_usb_boot_state() {
-    # Passive IOUSB inspection only (zero USB control transfers — never disturbs clean DFU heap).
+    # Passive USB inspection only (zero USB control transfers — never disturbs clean DFU heap).
     "$PYTHON" - <<'PY' 2>/dev/null || echo "none"
 import re, subprocess
-try:
-    out = subprocess.check_output(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], text=True, stderr=subprocess.DEVNULL)
-except Exception:
-    print("none")
-    raise SystemExit(0)
-blocks = re.split(r"\n(?=[ |]*\+-o )", out)
+from pathlib import Path
+
 found_clean_dfu = False
 found_recovery = False
-for blk in blocks:
-    if '"idVendor" = 1452' not in blk:
-        continue
-    if '"idProduct" = 4647' in blk:
-        m = re.search(r'"USB Serial Number"\s*=\s*"([^"]*)"', blk)
-        ser = m.group(1) if m else ""
-        if "PWND:" in ser or "usbliter8" in ser.lower():
-            print("pwned_dfu")
-            raise SystemExit(0)
-        found_clean_dfu = True
-    elif '"idProduct" = 4737' in blk:
-        found_recovery = True
+
+try:
+    out = subprocess.check_output(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], text=True, stderr=subprocess.DEVNULL)
+    blocks = re.split(r"\n(?=[ |]*\+-o )", out)
+    for blk in blocks:
+        if '"idVendor" = 1452' not in blk:
+            continue
+        if '"idProduct" = 4647' in blk:
+            m = re.search(r'"USB Serial Number"\s*=\s*"([^"]*)"', blk)
+            ser = m.group(1) if m else ""
+            if "PWND:" in ser or "usbliter8" in ser.lower():
+                print("pwned_dfu")
+                raise SystemExit(0)
+            found_clean_dfu = True
+        elif '"idProduct" = 4737' in blk:
+            found_recovery = True
+except Exception:
+    usb_sysfs = Path("/sys/bus/usb/devices")
+    if usb_sysfs.is_dir():
+        for dev in sorted(usb_sysfs.iterdir()):
+            try:
+                vid = (dev / "idVendor").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                pid = (dev / "idProduct").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                continue
+            if vid != "05ac":
+                continue
+            if pid == "1227":
+                try:
+                    ser = (dev / "serial").read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    ser = ""
+                if "PWND:" in ser or "usbliter8" in ser.lower():
+                    print("pwned_dfu")
+                    raise SystemExit(0)
+                found_clean_dfu = True
+            elif pid == "1281":
+                found_recovery = True
+
 if found_recovery:
     print("recovery")
 elif found_clean_dfu:
@@ -264,6 +287,28 @@ elif found_clean_dfu:
 else:
     print("none")
 PY
+}
+
+find_rp2350_bootsel_mount() {
+    local cand
+    for cand in \
+        /Volumes/RP2350 /Volumes/RPI-RP2 \
+        "/run/media/${USER:-}/RP2350" "/run/media/${USER:-}/RPI-RP2" \
+        "/media/${USER:-}/RP2350" "/media/${USER:-}/RPI-RP2" \
+        /mnt/RP2350 /mnt/RPI-RP2; do
+        if [ -d "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    if command -v lsblk >/dev/null 2>&1; then
+        cand="$(lsblk -rno LABEL,MOUNTPOINT 2>/dev/null | awk '($1=="RP2350" || $1=="RPI-RP2") && $2!="" {print $2; exit}')"
+        if [ -n "$cand" ] && [ -d "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    fi
+    return 1
 }
 
 detect_rp2350_mode() {
@@ -327,7 +372,7 @@ verify_bootset() {
 
     if [ "$BOARD" = "j417" ]; then
         local sha
-        sha="$(shasum -a 256 "$bd/iBSS.patched.raw" | awk '{print $1}')"
+        sha="$((shasum -a 256 "$bd/iBSS.patched.raw" 2>/dev/null || sha256sum "$bd/iBSS.patched.raw") | awk '{print $1}')"
         [ "$sha" = "$EXPECTED_J417_IBSS_SHA256" ] || \
             die "$set iBSS.patched.raw SHA-256 mismatch: got $sha, expected $EXPECTED_J417_IBSS_SHA256 (verified 22G100 EKEY-only iBSS)"
     fi
@@ -341,7 +386,7 @@ assert b"PAYP" not in data[:1024]
 PY
 
     local kc_sz
-    kc_sz="$(stat -f%z "$bd/kernelcache.img4")"
+    kc_sz="$(stat -f%z "$bd/kernelcache.img4" 2>/dev/null || stat -c%s "$bd/kernelcache.img4")"
     [ $((kc_sz % 64)) -ne 0 ] || die "$set kernelcache.img4 size ($kc_sz) is a multiple of 64!"
 
     info "Verified $set: iBSS=22G100 OK, lzfse_iboot OK, kernelcache=${kc_sz}B (mod64=$((kc_sz % 64)))"
@@ -661,12 +706,9 @@ cmd_flash_rp2350() {
                 vol="PICOTOOL"
                 break
             fi
-            for cand in /Volumes/RP2350 /Volumes/RPI-RP2; do
-                if [ -d "$cand" ]; then
-                    vol="$cand"
-                    break 2
-                fi
-            done
+            if vol="$(find_rp2350_bootsel_mount)"; then
+                break
+            fi
             sleep 1
             i=$((i + 1))
         done
@@ -729,19 +771,29 @@ cmd_fetch_ticket() {
         local mode
         mode="$("$IRECOVERY" -q 2>/dev/null | sed -n 's/^MODE: *//p' | head -1 || true)"
         if [ "$mode" != "DFU" ] && [ "$mode" != "Recovery" ]; then
-            info "Putting iPad into DFU via macvdmtool..."
-            local vdm_out=""
-            if ! vdm_out="$(run_sudo "$MACVDMTOOL" dfu 2>&1)" || \
-               printf '%s\n' "$vdm_out" | grep -q "No connection detected" || \
-               ! printf '%s\n' "$vdm_out" | grep -q "Rebooting target into DFU mode... OK"; then
-                [ -n "$vdm_out" ] && printf '%s\n' "$vdm_out" >&2
-                warn "macvdmtool dfu failed. Check that you are using the Mac's DFU USB-C port and a USB-C 3.0+ data cable (not a charging cable)."
-                if ! ask_yes_no "Retry?" "Y"; then
+            if [ -x "$MACVDMTOOL" ]; then
+                info "Putting iPad into DFU via macvdmtool..."
+                local vdm_out=""
+                if ! vdm_out="$(run_sudo "$MACVDMTOOL" dfu 2>&1)" || \
+                   printf '%s\n' "$vdm_out" | grep -q "No connection detected" || \
+                   ! printf '%s\n' "$vdm_out" | grep -q "Rebooting target into DFU mode... OK"; then
+                    [ -n "$vdm_out" ] && printf '%s\n' "$vdm_out" >&2
+                    warn "macvdmtool dfu failed. Check that you are using the Mac's DFU USB-C port and a USB-C 3.0+ data cable (not a charging cable)."
+                    if ! ask_yes_no "Retry?" "Y"; then
+                        return 1
+                    fi
+                    continue
+                fi
+                sleep 3
+            else
+                warn "iPad is not in DFU/Recovery yet (macvdmtool unavailable on $(uname -s))."
+                printf 'Put the iPad into DFU using buttons: quick-press Vol Up, quick-press Vol Down,\n'
+                printf 'hold Top/Power ~10s until black, then hold Top/Power + Vol Down 5s, release Top/Power and keep holding Vol Down 5s.\n'
+                if ! ask_yes_no "Retry detection?" "Y"; then
                     return 1
                 fi
                 continue
             fi
-            sleep 3
         fi
 
         info "Querying iPad ECID/nonce and requesting Apple TSS ticket..."
@@ -830,12 +882,9 @@ cmd_flash_stick() {
                 vol="PICOTOOL"
                 break
             fi
-            for cand in /Volumes/RP2350 /Volumes/RPI-RP2; do
-                if [ -d "$cand" ]; then
-                    vol="$cand"
-                    break 2
-                fi
-            done
+            if vol="$(find_rp2350_bootsel_mount)"; then
+                break
+            fi
             sleep 1
             i=$((i + 1))
         done
